@@ -1,80 +1,110 @@
-// Pipeline de Kahvi Lite. Se usa desde dos jobs de Jenkins, uno por entorno:
-//   - kahvi-test: rama `test`  -> pruebas unitarias + integraciÃ³n, despliega el entorno test
-//   - kahvi-prod: rama `prod`  -> pruebas unitarias, despliega el entorno prod
-// En `develop` solo corre las pruebas unitarias (sin desplegar).
-// Los secretos viven en Jenkins Credentials (nunca en el repo):
-//   kahvi-<test|prod>-db-password, kahvi-<test|prod>-jwt-secret, kahvi-<test|prod>-seed-pin  (Secret text)
-
+// Pipeline de Kahvi. Se usa en DOS jobs de Jenkins (tipo Pipeline desde SCM), uno por ambiente:
+//   kahvi-test : rama test  -> pruebas unitarias + integración, despliega https://DOMINIO/kahvi-test/
+//   kahvi-prod : rama prod  -> pruebas unitarias, despliega https://DOMINIO/kahvi/
+// Flujo de ramas: develop --PR--> test --PR--> prod.
+//
+// Credentials de Jenkins (ninguna clave vive en el repositorio):
+//   kahvi-env-test / kahvi-env-prod : Secret file con las variables del ambiente (ver .env.test.example)
 pipeline {
   agent any
 
   options {
-    disableConcurrentBuilds()          // un solo build a la vez: la instancia tiene 2 GB
-    timeout(time: 20, unit: 'MINUTES')
-    buildDiscarder(logRotator(numToKeepStr: '5'))
+    disableConcurrentBuilds()
+    timestamps()
+    timeout(time: 25, unit: 'MINUTES')
+    buildDiscarder(logRotator(numToKeepStr: '10'))
+  }
+
+  triggers {
+    githubPush() // webhook de GitHub: http://IP_EC2:8080/github-webhook/
   }
 
   environment {
-    IMG_TEST_BACKEND = "kahvi-backend-test:${env.BUILD_NUMBER}"
+    // El ambiente sale de la rama (multibranch) o, en un job normal, del nombre del job: kahvi-test o kahvi-prod.
+    AMBIENTE = "${env.BRANCH_NAME ?: (env.JOB_NAME.endsWith('-prod') ? 'prod' : (env.JOB_NAME.endsWith('-test') ? 'test' : ''))}"
+    IMG_TEST = "kahvi-backend-test:${env.BUILD_NUMBER}"
   }
 
   stages {
-    stage('Pruebas unitarias (backend)') {
-      steps {
-        sh 'docker build --target test -t "$IMG_TEST_BACKEND" backend'
-        sh 'docker run --rm --memory 256m "$IMG_TEST_BACKEND"'
-      }
-    }
-
-    stage('Pruebas de integraciÃ³n (backend + Postgres)') {
-      when { branch 'test' }
-      steps {
-        sh '''
-          set -e
-          NAME="kahvi-it-${BUILD_NUMBER}"
-          docker network create "$NAME" >/dev/null
-          cleanup() { docker rm -f "$NAME-db" >/dev/null 2>&1 || true; docker network rm "$NAME" >/dev/null 2>&1 || true; }
-          trap cleanup EXIT
-          # Postgres efÃ­mero: no se toca la base del entorno desplegado.
-          docker run -d --name "$NAME-db" --network "$NAME" --memory 256m \
-            -e POSTGRES_PASSWORD=it -e POSTGRES_DB=it postgres:16-alpine >/dev/null
-          for i in $(seq 1 30); do
-            docker exec "$NAME-db" pg_isready -U postgres >/dev/null 2>&1 && break
-            sleep 1
-          done
-          docker run --rm --memory 256m --network "$NAME" \
-            -e TEST_DATABASE_URL="postgres://postgres:it@$NAME-db:5432/it" "$IMG_TEST_BACKEND"
-        '''
-      }
-    }
-
-    stage('Pruebas unitarias (frontend)') {
-      // Las pruebas del frontend corren durante `docker build` (ver frontend/Dockerfile).
-      steps { sh 'docker build --build-arg VITE_BASE=/ -t kahvi-frontend-check frontend' }
-    }
-
-    stage('Desplegar') {
-      when { anyOf { branch 'test'; branch 'prod' } }
+    stage('Validar ambiente') {
       steps {
         script {
-          def e = env.BRANCH_NAME   // aquí solo llegan las ramas test y prod
-          withCredentials([
-            string(credentialsId: "kahvi-${e}-db-password", variable: 'DB_PASSWORD'),
-            string(credentialsId: "kahvi-${e}-jwt-secret",  variable: 'JWT_SECRET'),
-            string(credentialsId: "kahvi-${e}-seed-pin",    variable: 'SEED_PIN'),
-          ]) {
-            sh "docker compose -p kahvi-${e} --env-file infra/env/${e}.env up -d --build --remove-orphans --wait --wait-timeout 120"
+          if (!(env.AMBIENTE in ['test', 'prod'])) {
+            error "Este pipeline solo despliega test y prod (nombra el job kahvi-test o kahvi-prod; actual: '${env.AMBIENTE}')"
           }
         }
       }
     }
 
-    stage('Smoke test') {
-      when { anyOf { branch 'test'; branch 'prod' } }
+    stage('Pruebas unitarias backend') {
       steps {
-        script {
-          def e = env.BRANCH_NAME   // aquí solo llegan las ramas test y prod
-          sh "docker exec kahvi-${e}-frontend wget -qO- http://127.0.0.1/api/health | grep -q '\"ok\":true'"
+        sh 'docker build --target test -t "$IMG_TEST" ./backend'
+        sh 'docker run --rm --memory 256m "$IMG_TEST"'
+      }
+    }
+
+    stage('Pruebas frontend') {
+      // El Dockerfile del frontend corre "npm test" antes de compilar; si falla, falla el build.
+      steps { sh 'docker build --build-arg VITE_BASE=/ -t kahvi-frontend-check ./frontend' }
+    }
+
+    stage('Pruebas de integración (Postgres efímero)') {
+      when { expression { env.AMBIENTE == 'test' } }
+      steps {
+        // Postgres desechable: las pruebas vacían tablas, nunca deben tocar la base del ambiente.
+        sh '''
+          set -e
+          NAME="kahvi-it-$BUILD_NUMBER"
+          cleanup() { docker rm -f "$NAME-db" >/dev/null 2>&1 || true; docker network rm "$NAME" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker network create "$NAME" >/dev/null
+          docker run -d --name "$NAME-db" --network "$NAME" --memory 256m \
+            -e POSTGRES_PASSWORD=it -e POSTGRES_DB=it postgres:16-alpine >/dev/null
+          i=0
+          until docker exec "$NAME-db" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do
+            i=$((i + 1)); [ "$i" -gt 30 ] && { echo "Postgres efímero no responde"; exit 1; }
+            sleep 2
+          done
+          docker run --rm --memory 256m --network "$NAME" \
+            -e TEST_DATABASE_URL="postgres://postgres:it@$NAME-db:5432/it" "$IMG_TEST"
+        '''
+      }
+    }
+
+    stage('Preparar red y base de datos') {
+      steps {
+        withCredentials([file(credentialsId: "kahvi-env-${env.AMBIENTE}", variable: 'ENV_FILE')]) {
+          // Comillas simples: el shell lee las variables, así Groovy nunca imprime secretos.
+          sh '''
+            set -a; . "$ENV_FILE"; set +a
+            [ "$STAGE" = "$AMBIENTE" ] || { echo "STAGE del Secret file ($STAGE) no coincide con el job ($AMBIENTE)"; exit 1; }
+            sh scripts/preparar-red-y-bd.sh
+          '''
+        }
+      }
+    }
+
+    stage('Desplegar') {
+      steps {
+        withCredentials([file(credentialsId: "kahvi-env-${env.AMBIENTE}", variable: 'ENV_FILE')]) {
+          sh '''
+            docker compose -p kahvi-$AMBIENTE --env-file "$ENV_FILE" build
+            docker compose -p kahvi-$AMBIENTE --env-file "$ENV_FILE" up -d --remove-orphans --wait --wait-timeout 120
+          '''
+        }
+      }
+    }
+
+    stage('Smoke test por el proxy') {
+      steps {
+        withCredentials([file(credentialsId: "kahvi-env-${env.AMBIENTE}", variable: 'ENV_FILE')]) {
+          // Entra por edge-proxy (HTTPS en el host), igual que un usuario. -k: el certificado es del dominio, no de 127.0.0.1.
+          sh '''
+            set -a; . "$ENV_FILE"; set +a
+            curl -skf --retry 5 --retry-delay 3 --retry-all-errors -o /dev/null "https://127.0.0.1${PUBLIC_BASE}" \
+            && curl -skf --retry 5 --retry-delay 3 --retry-all-errors "https://127.0.0.1${PUBLIC_API}/health" | grep -q '"ok":true' \
+            || { echo "Falló el smoke test. ¿Existe ~/infra/proxy/apps/kahvi.conf?"; docker logs --tail 80 kahvi-$AMBIENTE-back; exit 1; }
+          '''
         }
       }
     }
@@ -82,8 +112,10 @@ pipeline {
 
   post {
     always {
-      sh 'docker image rm -f "$IMG_TEST_BACKEND" kahvi-frontend-check >/dev/null 2>&1 || true'
-      sh 'docker image prune -f >/dev/null 2>&1 || true'   // libera disco y evita acumular capas
+      sh 'docker image rm -f "$IMG_TEST" kahvi-frontend-check >/dev/null 2>&1 || true'
+      sh 'docker image prune -f >/dev/null 2>&1 || true'
     }
+    success { echo "Pipeline correcto en ${env.AMBIENTE}" }
+    failure { echo "Pipeline fallido en ${env.AMBIENTE}" }
   }
 }
