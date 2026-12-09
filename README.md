@@ -1,31 +1,45 @@
 # Kahvi Lite ☕
 
 POS ligero para cafeterías: **Mesero → Cocina → Caja**, catálogo, usuarios por rol y métricas del día.
-Versión reducida de Kahvi pensada para compartir una instancia de 2 GB con otras apps.
+Versión reducida de Kahvi pensada para compartir una instancia EC2 con las demás apps del equipo.
 
 ## Stack y consumo real
 
 | Pieza | Tecnología | RAM medida |
 |---|---|---|
-| Backend | Node 22 + Fastify + `postgres` | **~23 MB** |
-| Frontend | React 19 + Vite, servido por `nginx:alpine` | **~7 MB** |
-| Base de datos | Postgres 16 compartido (1 contenedor, 1 BD por entorno) | ~40 MB en reposo |
-
-Un entorno completo (backend + frontend) ocupa ~30 MB. Test + prod ≈ 60 MB, sin contar Postgres ni Jenkins.
+| Backend | Node 22 + Fastify + `postgres` | **~27 MB** (límite 128 MB) |
+| Frontend | React 19 + Vite, servido por `nginx:alpine` | **~10 MB** (límite 24 MB) |
+| Base de datos | `shared-postgres` de la EC2 (una BD y un usuario por ambiente) | compartido |
 
 ## Estructura (monorepo)
 
 ```
-backend/            API REST (Fastify) + pruebas (node:test)
-frontend/           SPA React + PWA (manifest y service worker propios) + pruebas (vitest)
-infra/
-  env/              Config no secreta de test y prod
-  shared/           Postgres + proxy inverso HTTPS + certbot (compartido por las apps del equipo)
-  scripts/          bootstrap-ec2.sh, create-db.sh, init-cert.sh
-docker-compose.yml  Un entorno (test o prod) de esta app
-Jenkinsfile         Pipeline único; el comportamiento depende de la rama
-.env.example        Variables documentadas (el .env real nunca se sube)
+backend/                    API REST (Fastify) + pruebas (node:test) + Dockerfile multi-etapa
+frontend/                   SPA React + PWA (manifest y service worker propios) + pruebas (vitest) + Dockerfile
+scripts/preparar-red-y-bd.sh  Crea la red del ambiente y su BD/usuario en shared-postgres (idempotente)
+infra/proxy/kahvi.conf      Rutas de Kahvi para el proxy inverso compartido (edge-proxy)
+docker-compose.yml          Un ambiente (test o prod), sin puertos publicados
+Jenkinsfile                 Pipeline de los jobs kahvi-test y kahvi-prod
+.env.test.example           Variables del ambiente test  (Secret file kahvi-env-test)
+.env.prod.example           Variables del ambiente prod  (Secret file kahvi-env-prod)
 ```
+
+## Arquitectura en la EC2
+
+La infraestructura compartida (`edge-proxy`, `edge-certbot`, `shared-mysql`, `shared-postgres`) vive en `~/infra`
+y se levanta una sola vez. Kahvi solo aporta sus contenedores y su archivo de rutas.
+
+| URL | Contenedor |
+|---|---|
+| `https://DOMINIO/kahvi/` | `kahvi-prod-front` |
+| `https://DOMINIO/kahvi-api/` | `kahvi-prod-back` (llega como `/api/...`) |
+| `https://DOMINIO/kahvi-test/` | `kahvi-test-front` |
+| `https://DOMINIO/kahvi-test-api/` | `kahvi-test-back` |
+
+- Cada ambiente tiene su red `kahvi-<ambiente>-net`, a la que solo se conectan sus contenedores, `edge-proxy` y
+  `shared-postgres`. Test y prod no se ven entre sí ni ven a otros proyectos.
+- Cada ambiente tiene su propia base, usuario y contraseña en Postgres, y su propio JWT_SECRET.
+- Ningún contenedor de Kahvi publica puertos en el host.
 
 ## Roles
 
@@ -39,65 +53,55 @@ Jenkinsfile         Pipeline único; el comportamiento depende de la rama
 
 Login con usuario + PIN de 6 dígitos (bcrypt, JWT de 8 h, 10 intentos/min por IP).
 
+Con `SEED_DEMO=true` y la BD vacía se crean `superadmin`, `admindemo`, `meserodemo`, `cocinademo` y `cajademo`
+(todos con PIN = `SEED_PIN`) y 7 productos de ejemplo.
+
 ## Desarrollo local
 
 ```bash
-# Backend (sin BD usa memoria y crea usuarios demo; el PIN se imprime en el log)
+# Backend (sin DATABASE_URL usa memoria)
 cd backend && npm install && SEED_PIN=123456 npm run dev      # http://localhost:3000
-
-# Frontend (proxy de /api al backend)
+# Frontend (Vite redirige /api al backend)
 cd frontend && npm install && npm run dev                      # http://localhost:5173
 ```
-
-Usuarios demo: `superadmin`, `admindemo`, `meserodemo`, `cocinademo`, `cajademo` (PIN = `SEED_PIN`).
 
 ## Pruebas
 
 ```bash
 cd backend  && npm test                                        # unitarias (repo en memoria)
-cd backend  && TEST_DATABASE_URL=postgres://... npm test       # integración (Postgres real; BORRA las tablas)
+cd backend  && TEST_DATABASE_URL=postgres://... npm test       # integración (Postgres real; VACÍA las tablas)
 cd frontend && npm test
 ```
 
 ## Flujo de ramas
 
-`main` (solo subida inicial, no se toca) → `develop` (trabajo + pruebas unitarias) →
-PR → `test` (pruebas de integración + despliegue de test) → PR → `prod` (despliegue de prod).
+`main` (solo subida inicial) → `develop` (trabajo + pruebas unitarias) → PR → `test`
+(pruebas de integración + despliegue de test) → PR → `prod` (despliegue de prod).
 
-## Despliegue en el EC2
+## Despliegue (una sola vez por EC2)
 
-1. **Instancia**: `sudo infra/scripts/bootstrap-ec2.sh` (swap 2 GB, Docker, Jenkins limitado a 384 MB de heap, redes Docker).
-   Security group: solo **22, 80, 443 y 8080**.
-2. **Dominio**: apunta tu subdominio DuckDNS a la IP del EC2.
-3. **Certificado** (puerto 80 libre): `infra/scripts/init-cert.sh midominio.duckdns.org correo@x.com`.
-4. **Infra compartida**:
-   ```bash
-   cd infra/shared
-   DOMAIN=midominio.duckdns.org POSTGRES_PASSWORD=$(openssl rand -hex 16) docker compose up -d
-   ```
-   Guarda ese `POSTGRES_PASSWORD`. Las demás apps del equipo se agregan al proxy duplicando un bloque `location`
-   en `infra/shared/nginx/default.conf.template` y uniendo su red `*_db` al servicio `postgres`.
-5. **Bases y usuarios** (uno por entorno, con contraseñas distintas):
-   ```bash
-   infra/scripts/create-db.sh kahvi_test kahvi_test "$(openssl rand -hex 16)"
-   infra/scripts/create-db.sh kahvi_prod kahvi_prod "$(openssl rand -hex 16)"
-   ```
-6. **Credenciales en Jenkins** (tipo *Secret text*), para cada entorno `test` y `prod`:
-   `kahvi-<env>-db-password` (la de `create-db.sh`), `kahvi-<env>-jwt-secret` (`openssl rand -hex 32`), `kahvi-<env>-seed-pin` (6 dígitos).
-7. **Jobs en Jenkins**: dos pipelines *desde SCM* con este repo y `Jenkinsfile`: `kahvi-test` (rama `test`) y `kahvi-prod` (rama `prod`).
-   Webhook en GitHub: `http://<dominio>:8080/github-webhook/`.
-8. URLs: prod `https://<dominio>/kahvi/` · test `https://<dominio>/kahvi-test/`.
+1. **Rutas del proxy**: copiar `infra/proxy/kahvi.conf` a `~/infra/proxy/apps/kahvi.conf` y recargar:
+   `docker exec edge-proxy nginx -t && docker exec edge-proxy nginx -s reload`.
+2. **Credenciales en Jenkins** (tipo *Secret file*): `kahvi-env-test` y `kahvi-env-prod`, a partir de
+   `.env.test.example` y `.env.prod.example` con valores reales.
+3. **Jobs** (tipo *Pipeline*, *Pipeline script from SCM*, repo `https://github.com/JonYDM/kavhi.git`, script `Jenkinsfile`):
+   - `kahvi-test` → rama `*/test`
+   - `kahvi-prod` → rama `*/prod`
+   - Marcar *GitHub hook trigger for GITScm polling*. Webhook en GitHub: `http://IP_EC2:8080/github-webhook/`.
+
+Cada build: pruebas unitarias → pruebas del frontend → (solo test) integración con un Postgres efímero →
+red y BD → `docker compose up --wait` → smoke test por `https://127.0.0.1/<ruta>` a través de `edge-proxy`.
 
 ## Seguridad
 
-- Sin CORS abierto: el navegador solo habla con el mismo origen (el Nginx del frontend hace proxy de `/api`).
-- Backend y BD sin puertos publicados; solo el proxy expone 80/443.
-- Secretos fuera del repo (Jenkins Credentials); `JWT_SECRET` ≥ 32 caracteres obligatorio en producción.
-- Validación de esquema en todas las entradas, rate-limit en login, jerarquía de roles en el CRUD de usuarios.
+- Mismo origen para frontend y API (rutas del proxy): no hace falta CORS.
+- Backend y BD sin puertos publicados; solo `edge-proxy` expone 80/443.
+- Secretos fuera del repo (Jenkins Credentials); `JWT_SECRET` ≥ 32 caracteres obligatorio.
+- Validación de esquema en todas las entradas, rate-limit en login por IP real (`trustProxy`), jerarquía de roles.
+- Las pruebas de integración usan un Postgres desechable, nunca la base del ambiente.
 
 ## PWA
 
-Instalable (`manifest.webmanifest` + iconos) y con modo offline: shell y assets en caché, `GET /api` con
-respaldo de la última respuesta, y las peticiones que no son GET sin red devuelven un error claro
-(nunca se pierden en silencio). Se muestra un aviso visible cuando no hay conexión.
-Para probarlo: compilar (`npm run build`), servir `dist/`, instalar y apagar la red en DevTools.
+Instalable (`manifest.webmanifest` + iconos) y con modo offline: shell y assets en caché, `GET` de la API con
+respaldo de la última respuesta y las peticiones que no son GET sin red devuelven un error claro.
+Se muestra un aviso visible sin conexión. Las cachés de test y prod están separadas aunque compartan dominio.
