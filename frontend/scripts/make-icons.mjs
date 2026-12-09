@@ -35,5 +35,5 @@ function png(size, escala) {
 mkdirSync('public/icons', { recursive: true });
 writeFileSync('public/icons/icon-192.png', png(192, 1));
 writeFileSync('public/icons/icon-512.png', png(512, 1));
-// Maskable: el contenido útil queda dentro del 80 % central.
+// Maskable: el contenido Ãºtil queda dentro del 80 % central.
 writeFileSync('public/icons/icon-maskable-512.png', png(512, 1.3));

@@ -1,48 +1,45 @@
-# Un entorno de Kahvi Lite (test o prod). Se despliega con:
-#   docker compose -p kahvi-$APP_ENV --env-file infra/env/$APP_ENV.env up -d --build --wait
-# No publica ningún puerto en el host: el tráfico entra por el proxy inverso (red "proxy").
+# Despliegue de Kahvi (un proyecto de compose por ambiente: kahvi-test y kahvi-prod).
+# - Sin "ports": nada se publica en el host. Solo el proxy inverso compartido (edge-proxy) recibe tráfico:
+#     /kahvi/      -> kahvi-prod-front   |  /kahvi-api/      -> kahvi-prod-back
+#     /kahvi-test/ -> kahvi-test-front   |  /kahvi-test-api/ -> kahvi-test-back
+# - Cada ambiente usa su PROPIA red (kahvi-<STAGE>-net), creada por scripts/preparar-red-y-bd.sh,
+#   a la que también se conectan edge-proxy y shared-postgres. Test y prod no se ven entre sí.
+# - Cada ambiente usa su propia base de datos y su propio usuario en el Postgres compartido.
+# - Las variables vienen del archivo del ambiente (en Jenkins: Secret file kahvi-env-test / kahvi-env-prod).
 services:
   backend:
     build:
       context: ./backend
       target: prod
-    container_name: kahvi-${APP_ENV}-backend
+    container_name: kahvi-${STAGE:?Define STAGE}-back
     restart: unless-stopped
     environment:
       NODE_ENV: production
       PORT: "3000"
       TZ: ${TZ:-America/Mexico_City}
-      DATABASE_URL: postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST:-postgres}:5432/${DB_NAME}
+      DATABASE_URL: postgres://${DB_USER:?Define DB_USER}:${DB_PASSWORD:?Define DB_PASSWORD}@shared-postgres:5432/${DB_NAME:?Define DB_NAME}
       JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET}
+      SEED_DEMO: ${SEED_DEMO:-false}
       SEED_PIN: ${SEED_PIN:-}
-      SEED_DEMO: ${SEED_DEMO:-true}
     mem_limit: 128m
     memswap_limit: 192m
-    networks: [internal, db]
+    networks: [app]
 
   frontend:
     build:
       context: ./frontend
       args:
-        VITE_BASE: ${VITE_BASE:?Define VITE_BASE}
-    container_name: kahvi-${APP_ENV}-frontend
+        VITE_BASE: ${PUBLIC_BASE:?Define PUBLIC_BASE}
+        VITE_API_URL: ${PUBLIC_API:?Define PUBLIC_API}
+    container_name: kahvi-${STAGE}-front
     restart: unless-stopped
-    environment:
-      BACKEND_HOST: kahvi-${APP_ENV}-backend
     depends_on:
       backend:
         condition: service_healthy
     mem_limit: 24m
-    networks: [internal, proxy]
+    networks: [app]
 
 networks:
-  # Red privada del proyecto: frontend <-> backend.
-  internal: {}
-  # Red compartida con el Postgres (cada proyecto tiene la suya y Postgres se une a todas).
-  db:
+  app:
+    name: kahvi-${STAGE}-net
     external: true
-    name: ${DB_NETWORK:-kahvi_db}
-  # Red del proxy inverso: solo el frontend es visible desde ahí.
-  proxy:
-    external: true
-    name: ${PROXY_NETWORK:-proxy}

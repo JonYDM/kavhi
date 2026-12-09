@@ -19,6 +19,8 @@ const app = await buildApp({
   jwtSecret: env.JWT_SECRET || 'solo-para-desarrollo-local-no-usar-en-prod',
   corsOrigin: env.CORS_ORIGIN,
   logger: true,
+  // edge-proxy -> backend (ruta /kahvi-api/): un salto de proxy.
+  trustProxy: env.TRUST_PROXY === 'false' ? false : 1,
 });
 
 if (env.SEED_DEMO !== 'false') await seed(repo, { pin: env.SEED_PIN, log: app.log });
