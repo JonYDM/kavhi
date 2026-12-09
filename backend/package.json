@@ -1,0 +1,22 @@
+{
+  "name": "kahvi-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test \"test/*.test.js\"",
+    "test:integration": "node --test test/app.test.js"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.0.0",
+    "@fastify/jwt": "^10.0.0",
+    "@fastify/rate-limit": "^10.0.0",
+    "bcryptjs": "^3.0.0",
+    "fastify": "^5.0.0",
+    "postgres": "^3.4.0"
+  }
+}
+
