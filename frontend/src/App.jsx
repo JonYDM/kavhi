@@ -21,7 +21,7 @@ function Login({ onEntrar }) {
       <form className="panel" onSubmit={entrar}>
         <img src={`${import.meta.env.BASE_URL}icons/icon-192.png`} alt="" width="72" height="72" />
         <h1>Kahvi Lite</h1>
-        <p className="nota">Tu cafetería, en buenas manos.</p>
+        <p className="nota">Tu cafetería, en buenas manos. ☕ Desplegado con Jenkins</p>
         <label>Usuario
           <input autoFocus autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} />
         </label>
