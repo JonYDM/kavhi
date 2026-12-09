@@ -1,0 +1,86 @@
+# Infraestructura compartida por las apps del equipo en la instancia:
+# un Postgres, un proxy inverso con HTTPS y la renovación de certificados.
+# Variables requeridas: DOMAIN, POSTGRES_PASSWORD.
+#
+# Redes:
+#   proxy     -> proxy inverso + frontends de cada app (único punto de entrada: 80 y 443)
+#   kahvi_db  -> Postgres + backends de Kahvi. Cada app del equipo crea su propia red *_db
+#                y se agrega a este servicio (ver "networks" abajo) para aislar backends entre sí.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD}
+      TZ: UTC
+    command:
+      - postgres
+      - -c
+      - shared_buffers=48MB
+      - -c
+      - effective_cache_size=128MB
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=16MB
+      - -c
+      - max_connections=40
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [kahvi_db]   # añade aquí las redes *_db de las demás apps
+    # Sin "ports": la BD nunca se expone al host.
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Define DOMAIN}
+    volumes:
+      - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./nginx/proxy_params.conf:/etc/nginx/proxy_params.conf:ro
+      - certs:/etc/letsencrypt:ro
+      - acme:/var/www/certbot:ro
+    # Recarga cada 6 h para tomar los certificados renovados.
+    command: >
+      /bin/sh -c "(while :; do sleep 6h; nginx -s reload; done) &
+      exec /docker-entrypoint.sh nginx -g 'daemon off;'"
+    mem_limit: 32m
+    networks: [proxy]
+
+  certbot:
+    image: certbot/certbot:latest
+    container_name: certbot
+    restart: unless-stopped
+    volumes:
+      - certs:/etc/letsencrypt
+      - acme:/var/www/certbot
+    entrypoint: >
+      /bin/sh -c "trap exit TERM;
+      while :; do
+        certbot renew --authenticator webroot --webroot-path /var/www/certbot --quiet;
+        sleep 12h & wait $${!};
+      done"
+    mem_limit: 64m
+    networks: [proxy]
+
+volumes:
+  pgdata:
+  certs:
+  acme:
+
+networks:
+  proxy:
+    name: proxy
+  kahvi_db:
+    name: kahvi_db
