@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1
 FROM node:22-alpine AS build
 ARG VITE_BASE=/
-ENV VITE_BASE=$VITE_BASE
+# Ruta pública de la API detrás del proxy (p. ej. /kahvi-api). Vacía = <VITE_BASE>api (desarrollo).
+ARG VITE_API_URL=
+ENV VITE_BASE=$VITE_BASE \
+    VITE_API_URL=$VITE_API_URL
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
