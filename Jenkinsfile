@@ -17,6 +17,7 @@ pipeline {
 
   triggers {
     githubPush() // webhook de GitHub: http://IP_EC2:8080/github-webhook/
+    pollSCM('H/5 * * * *') // respaldo si el repo no tiene webhook: revisa la rama cada 5 minutos
   }
 
   environment {
