@@ -1,0 +1,39 @@
+server {
+  listen 80;
+  server_name _;
+  root /usr/share/nginx/html;
+  index index.html;
+
+  gzip on;
+  gzip_types text/css application/javascript application/json image/svg+xml;
+
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header X-Frame-Options "SAMEORIGIN" always;
+  add_header Referrer-Policy "same-origin" always;
+
+  # El backend no se publica: solo este contenedor lo alcanza por la red interna.
+  location /api/ {
+    resolver 127.0.0.11 valid=10s;
+    set $backend http://${BACKEND_HOST}:3000;
+    proxy_pass $backend;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+    proxy_read_timeout 30s;
+  }
+
+  # El service worker y el manifest nunca se cachean en el navegador.
+  location = /sw.js { add_header Cache-Control "no-cache"; try_files $uri =404; }
+  location = /manifest.webmanifest { add_header Cache-Control "no-cache"; try_files $uri =404; }
+
+  location /assets/ {
+    add_header Cache-Control "public, max-age=31536000, immutable";
+    try_files $uri =404;
+  }
+
+  location / {
+    add_header Cache-Control "no-cache";
+    try_files $uri /index.html;
+  }
+}

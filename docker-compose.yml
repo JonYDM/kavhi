@@ -1,0 +1,48 @@
+# Un entorno de Kahvi Lite (test o prod). Se despliega con:
+#   docker compose -p kahvi-$APP_ENV --env-file infra/env/$APP_ENV.env up -d --build --wait
+# No publica ningún puerto en el host: el tráfico entra por el proxy inverso (red "proxy").
+services:
+  backend:
+    build:
+      context: ./backend
+      target: prod
+    container_name: kahvi-${APP_ENV}-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      TZ: ${TZ:-America/Mexico_City}
+      DATABASE_URL: postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST:-postgres}:5432/${DB_NAME}
+      JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET}
+      SEED_PIN: ${SEED_PIN:-}
+      SEED_DEMO: ${SEED_DEMO:-true}
+    mem_limit: 128m
+    memswap_limit: 192m
+    networks: [internal, db]
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_BASE: ${VITE_BASE:?Define VITE_BASE}
+    container_name: kahvi-${APP_ENV}-frontend
+    restart: unless-stopped
+    environment:
+      BACKEND_HOST: kahvi-${APP_ENV}-backend
+    depends_on:
+      backend:
+        condition: service_healthy
+    mem_limit: 24m
+    networks: [internal, proxy]
+
+networks:
+  # Red privada del proyecto: frontend <-> backend.
+  internal: {}
+  # Red compartida con el Postgres (cada proyecto tiene la suya y Postgres se une a todas).
+  db:
+    external: true
+    name: ${DB_NETWORK:-kahvi_db}
+  # Red del proxy inverso: solo el frontend es visible desde ahí.
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-proxy}
