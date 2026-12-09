@@ -23,8 +23,12 @@ const nombreSchema = { type: 'string', minLength: 1, maxLength: 60 };
 
 const publico = ({ pinHash, ...u }) => u;
 
-export async function buildApp({ repo, jwtSecret, corsOrigin = '', logger = false, loginMaxPorMinuto = 10 }) {
-  const app = Fastify({ logger, bodyLimit: 64 * 1024 });
+export async function buildApp({
+  repo, jwtSecret, corsOrigin = '', logger = false, loginMaxPorMinuto = 10, trustProxy = false,
+}) {
+  // trustProxy: detrás del proxy inverso la IP real del cliente llega en X-Forwarded-For.
+  // Sin esto, el límite de intentos de login contaría a todos los usuarios como una sola IP.
+  const app = Fastify({ logger, trustProxy, bodyLimit: 64 * 1024 });
 
   await app.register(cors, {
     origin: corsOrigin ? corsOrigin.split(',').map((s) => s.trim()) : false,

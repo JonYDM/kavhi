@@ -1,7 +1,7 @@
 {
   "name": "Kahvi Lite",
   "short_name": "Kahvi",
-  "description": "Comandas y caja para cafeterías",
+  "description": "Comandas y caja para cafeterÃ­as",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

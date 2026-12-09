@@ -1,5 +1,9 @@
-const BASE = `${import.meta.env.BASE_URL}api`;
-const CLAVE = 'kahvi.sesion';
+// Ruta pública de la API. Detrás del proxy inverso es /kahvi-api (o /kahvi-test-api);
+// en desarrollo local Vite redirige /api al backend.
+export const API_BASE = (import.meta.env.VITE_API_URL || `${import.meta.env.BASE_URL}api`).replace(/\/$/, '');
+const BASE = API_BASE;
+// Test y prod comparten dominio: la clave incluye la ruta base para no mezclar sesiones.
+const CLAVE = `kahvi.sesion:${import.meta.env.BASE_URL}`;
 
 export class ApiError extends Error {
   constructor(message, { status = 0, offline = false } = {}) {
@@ -16,8 +20,13 @@ export const sesion = {
   guardar(s) { localStorage.setItem(CLAVE, JSON.stringify(s)); },
   borrar() {
     localStorage.removeItem(CLAVE);
-    // Evita que otro usuario vea datos en caché de la sesión anterior.
-    if ('caches' in globalThis) caches.keys().then((ks) => ks.filter((k) => k.startsWith('kahvi-api-')).forEach((k) => caches.delete(k)));
+    // Evita que otro usuario vea datos en caché de la sesión anterior (solo de este entorno).
+    const sufijo = import.meta.env.BASE_URL;
+    if ('caches' in globalThis) {
+      caches.keys().then((ks) => ks
+        .filter((k) => k.startsWith('kahvi-api-') && k.endsWith(sufijo))
+        .forEach((k) => caches.delete(k)));
+    }
   },
 };
 
